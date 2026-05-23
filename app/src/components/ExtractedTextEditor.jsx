@@ -1,5 +1,96 @@
 import React, { useMemo } from 'react';
 import { usePdfStore } from '../store/pdfStore';
+import { buildCharacterStream, applyBase64Filter, applyLineFixes } from '../Pipeline';
+import { rules } from '../corrections/rules';
+
+function CorrectionPopover({ itemStr, activeBase64Row, onApply }) {
+  if (!activeBase64Row || (!activeBase64Row.isRed && !activeBase64Row.isYellow)) return null;
+
+  const candidates = [];
+  for (const rule of rules) {
+    const regex = new RegExp(rule.match, 'g');
+    let match;
+    while ((match = regex.exec(itemStr)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      
+      const newText = itemStr.substring(0, start) + rule.replacement + itemStr.substring(end);
+      const newRowLength = activeBase64Row.text.length - match[0].length + rule.replacement.length;
+      const is76 = newRowLength === 76;
+      candidates.push({
+        rule,
+        start,
+        matchLength: match[0].length,
+        newText,
+        is76,
+        contextBefore: itemStr.substring(Math.max(0, start - 8), start),
+        contextAfter: itemStr.substring(end, Math.min(itemStr.length, end + 8)),
+        matchedText: match[0],
+        key: `${rule.name}-${start}`
+      });
+      
+      if (match[0].length === 0) regex.lastIndex++;
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  return (
+    <div style={{
+      position: 'absolute',
+      top: '24px',
+      left: '0px',
+      backgroundColor: '#2d2d2d',
+      border: '1px solid #555',
+      borderRadius: '4px',
+      padding: '4px 0',
+      zIndex: 10,
+      boxShadow: '0 4px 8px rgba(0,0,0,0.3)',
+      minWidth: '220px'
+    }}>
+      <div style={{ padding: '4px 10px', fontSize: '11px', color: '#999', textTransform: 'uppercase', borderBottom: '1px solid #444', marginBottom: '4px' }}>
+        Suggestions
+      </div>
+      {candidates.map(cand => {
+        const sameLength = cand.matchLength === cand.rule.replacement.length;
+        return (
+          <div 
+            key={cand.key}
+            onMouseDown={(e) => {
+               // Use onMouseDown to prevent focus loss before click registers
+               e.preventDefault();
+               e.stopPropagation();
+               onApply(cand);
+            }}
+            style={{
+              padding: '6px 10px',
+              cursor: 'pointer',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              color: '#f8f8f2',
+              fontFamily: 'sans-serif',
+              borderBottom: '1px solid #333'
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#3e3d32'}
+            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column' }}>
+              <span style={{ fontSize: '12px' }}>{cand.rule.description}</span>
+              <span style={{ fontFamily: 'monospace', fontSize: '13px', color: '#888', marginTop: '4px', letterSpacing: '1px' }}>
+                {cand.contextBefore}
+                <span style={{ color: '#f92672', textDecoration: 'line-through' }}>{cand.matchedText}</span>
+                <span style={{ color: '#a6e22e', fontWeight: 'bold' }}>{cand.rule.replacement}</span>
+                {cand.contextAfter}
+              </span>
+            </div>
+            {cand.is76 && !sameLength && <span style={{ color: '#a6e22e', fontSize: '10px', marginLeft: '8px', whiteSpace: 'nowrap' }}>✓ 76</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function groupItemsIntoLines(items) {
   if (!items || items.length === 0) return [];
@@ -43,13 +134,31 @@ function groupItemsIntoLines(items) {
 
 export default function ExtractedTextEditor({ side }) {
   const {
+    pdfDoc,
     globalTextItems,
     pageNumber,
     highlightIds,
     activeId,
     handleFocus,
-    handleTextChange
+    handleTextChange,
+    handleCorrection
   } = usePdfStore();
+
+  const base64Data = useMemo(() => {
+    if (!pdfDoc || Object.keys(globalTextItems).length === 0) return [];
+    const stream = buildCharacterStream(globalTextItems, pdfDoc.numPages);
+    const filteredStream = applyBase64Filter(stream);
+    const lines = applyLineFixes(filteredStream);
+    return lines.map((lineObj) => {
+      const text = lineObj.charObjs.map(c => c.char).join('');
+      return { text, charObjs: lineObj.charObjs, isRed: lineObj.isRed, isYellow: lineObj.isYellow };
+    });
+  }, [globalTextItems, pdfDoc]);
+
+  const activeBase64Row = useMemo(() => {
+    if (!activeId) return null;
+    return base64Data.find(row => row.charObjs.some(c => c.itemId === activeId));
+  }, [base64Data, activeId]);
 
   const currentPageItems = globalTextItems[pageNumber] || [];
   const lines = useMemo(() => groupItemsIntoLines(currentPageItems), [currentPageItems]);
@@ -81,7 +190,9 @@ export default function ExtractedTextEditor({ side }) {
               alignItems: 'center',
               backgroundColor: isRowActive ? '#3e3d32' : 'transparent',
               transition: 'background-color 0.1s',
-              minHeight: '24px'
+              minHeight: '24px',
+              position: 'relative',
+              zIndex: isRowActive ? 100 : 1
             }}
           >
             {/* Gutter (Line Number) */}
@@ -204,6 +315,19 @@ export default function ExtractedTextEditor({ side }) {
                           zIndex: 0,
                         }}
                       />
+                      {isEditing && (
+                        <CorrectionPopover 
+                          itemStr={item.str} 
+                          activeBase64Row={activeBase64Row} 
+                          onApply={(cand) => {
+                            const targetChars = [];
+                            for(let i=0; i<cand.matchLength; i++) {
+                               targetChars.push({ itemId: item.id, index: cand.start + i, synthetic: false });
+                            }
+                            handleCorrection(targetChars, cand.rule.replacement);
+                          }} 
+                        />
+                      )}
                     </div>
                   );
                 })

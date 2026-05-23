@@ -26,6 +26,7 @@ app/downloads/
 .env.test.local
 .env.production.local
 *.local
+EFTA00382173.pdf
 
 # Editor directories and files
 .vscode/*

@@ -84,6 +84,50 @@ export const usePdfStore = create((set, get) => ({
     }
   })),
 
+  handleCorrection: (targetChars, replacement) => set(produce((state) => {
+    const realChars = targetChars.filter(c => !c.synthetic && c.itemId && c.itemId !== 'synthetic-pad');
+    if (realChars.length === 0) return;
+    const firstRealChar = realChars[0];
+    
+    const itemIds = Array.from(new Set(realChars.map(c => c.itemId)));
+    
+    for (const itemId of itemIds) {
+      let pageNum = null;
+      let itemRef = null;
+      let itemRefLocal = null;
+      
+      for (const [p, items] of Object.entries(state.globalTextItems)) {
+        const found = items.find(it => it.id === itemId);
+        if (found) {
+          pageNum = p;
+          itemRef = found;
+          break;
+        }
+      }
+      
+      if (itemRef) {
+        if (state.pageNumber === parseInt(pageNum, 10)) {
+          itemRefLocal = state.textItems.find(it => it.id === itemId);
+        }
+        
+        let chars = itemRef.str.split('');
+        const charsToRemove = realChars.filter(c => c.itemId === itemId);
+        
+        for (let i = 0; i < charsToRemove.length; i++) {
+          const c = charsToRemove[i];
+          if (c === firstRealChar) {
+            chars[c.index] = replacement;
+          } else {
+            chars[c.index] = '';
+          }
+        }
+        
+        itemRef.str = chars.join('');
+        if (itemRefLocal) itemRefLocal.str = itemRef.str;
+      }
+    }
+  })),
+
   handleTextChange: (id, newText) => set(produce((state) => {
     const textItem = state.textItems.find(item => item.id === id);
     if (textItem) textItem.str = newText;

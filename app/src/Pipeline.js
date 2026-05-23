@@ -1,4 +1,6 @@
 // Modular Text Transformation Pipeline
+import { rules } from './corrections/rules';
+
 
 // Flatten all items into a single character stream
 export function buildCharacterStream(globalTextItems, totalPages) {
@@ -54,9 +56,29 @@ export function applyBase64Filter(stream) {
   // Cut off everything before JVBER
   const afterJVBER = stream.slice(startIndex);
   
+  // Filter out lines containing EFTA + 8 numbers
+  const cleanAfterJVBER = [];
+  let currentLine = [];
+  for (const obj of afterJVBER) {
+    currentLine.push(obj);
+    if (obj.char === '\n') {
+      const lineText = currentLine.map(c => c.char).join('');
+      if (!/EFTA\d{8}/.test(lineText)) {
+        cleanAfterJVBER.push(...currentLine);
+      }
+      currentLine = [];
+    }
+  }
+  if (currentLine.length > 0) {
+    const lineText = currentLine.map(c => c.char).join('');
+    if (!/EFTA\d{8}/.test(lineText)) {
+      cleanAfterJVBER.push(...currentLine);
+    }
+  }
+  
   // Filter to only valid base64 characters AND newlines so we preserve lines
   const validBase64 = /^[A-Za-z0-9+/=\n]$/;
-  const filtered = afterJVBER.filter(s => {
+  const filtered = cleanAfterJVBER.filter(s => {
     return validBase64.test(s.char);
   });
   
@@ -102,11 +124,18 @@ export function applyLineFixes(filteredStream) {
 
   for (let i = 0; i < mergedLines.length; i++) {
     let line = [...mergedLines[i]];
+    let isRed = false;
 
     // Last line may be short padding — leave untouched
     if (i === mergedLines.length - 1) {
-      fixedLines.push(line);
+      fixedLines.push({ charObjs: line, isRed: false, isYellow: false, originalLineIdx: i });
       continue;
+    }
+
+    // A line is 'red' if its length before fixing is not exactly 76
+    // This inherently covers lines that had invalid base64 characters stripped out earlier.
+    if (line.length !== 76) {
+      isRed = true;
     }
 
     // Fix too-long lines
@@ -158,7 +187,20 @@ export function applyLineFixes(filteredStream) {
       line.push({ ...lastObj, char: '1', synthetic: true });
     }
 
-    fixedLines.push(line);
+    // Check for yellow indicators: contains known suspect characters
+    let isYellow = false;
+    if (!isRed) {
+      const lineText = line.map(c => c.char).join('');
+      for (const rule of rules) {
+        const regex = new RegExp(rule.match);
+        if (regex.test(lineText)) {
+          isYellow = true;
+          break;
+        }
+      }
+    }
+
+    fixedLines.push({ charObjs: line, isRed, isYellow, originalLineIdx: i });
   }
 
   return fixedLines;
@@ -172,7 +214,7 @@ for (let i = 0; i < 64; i++) {
 
 // Stage 4: Decode base64 to bytes while maintaining a 3-to-4 provenance map
 export function decodeBase64WithProvenance(fixedLines) {
-  const stream = fixedLines.flat();
+  const stream = fixedLines.map(l => l.charObjs).flat();
   const byteObjs = [];
   
   for (let i = 0; i < stream.length; i += 4) {
